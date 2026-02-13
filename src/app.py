@@ -2,7 +2,7 @@ from flask import Flask, redirect, url_for, session, request, jsonify
 from flask_cors import CORS
 from auth.oauth2 import get_authorization_url, exchange_code_for_token, get_user_info
 from models.user import User
-from auth.oauth2 import post_tweet_oauth2
+from auth.oauth2 import post_tweet_oauth2, upload_media
 from models.tweet import Tweet
 from utils.config import Config
 from utils.database import db_instance
@@ -215,28 +215,49 @@ def exchange_code_route():
         logging.error(f"Code exchange error: {e}")
         return jsonify({"error": "Authentication failed", "details": str(e)}), 500
 
+@app.route('/upload_media', methods=['POST'])
+def upload_media_route():
+    access_token = session.get('access_token')
+    if not session.get('twitter_user_id') or not access_token:
+        return jsonify({"error": "Not authenticated"}), 401
+
+    file = request.files.get('media')
+    if not file:
+        return jsonify({"error": "No media file provided"}), 400
+
+    allowed = {'image/jpeg', 'image/png', 'image/gif', 'image/webp'}
+    if file.content_type not in allowed:
+        return jsonify({"error": "Unsupported image type. Use JPEG, PNG, GIF, or WebP"}), 400
+
+    media_id, error = upload_media(access_token, file.read(), file.content_type)
+    if error:
+        return jsonify({"error": error}), 400
+
+    return jsonify({"media_id": media_id}), 200
+
 @app.route('/post_tweet', methods=['POST'])
 def post_tweet_route():
     twitter_user_id = session.get('twitter_user_id')
     access_token = session.get('access_token')
     if not twitter_user_id or not access_token:
-        return jsonify({"error": "Not authenticated. Please login first."}), 401 
+        return jsonify({"error": "Not authenticated. Please login first."}), 401
     # Get tweet content from request
     data = request.get_json()
     if not data or 'text' not in data:
         return jsonify({"error": "Tweet text is required"}), 400
-    
+
     tweet_content = data['text']
-    
+    media_ids = data.get('media_ids')
+
     if len(tweet_content) > 280:
         return jsonify({"error": "Tweet text exceeds 280 characters"}), 400
-    
+
     # Post tweet using OAuth 2.0
-    tweet_response, error = post_tweet_oauth2(access_token, tweet_content)
-    
+    tweet_response, error = post_tweet_oauth2(access_token, tweet_content, media_ids)
+
     if error:
         return jsonify({"error": error}), 400
-    
+
     if tweet_response:
         try:
             # Save tweet to database
@@ -244,19 +265,19 @@ def post_tweet_route():
             tweet_model = Tweet()
             tweet_model.save_tweet(twitter_user_id, tweet_data, tweet_content)
             tweet_model.close_connection()
-            
+
             return jsonify({
                 "message": "Tweet posted successfully",
                 "data": tweet_data
             }), 201
-            
+
         except Exception as e:
             logging.error(f"Failed to save tweet to database: {e}")
             return jsonify({
                 "message": "Tweet posted successfully but failed to save to database",
                 "data": tweet_response.get('data', {})
             }), 201
-    
+
     return jsonify({"error": "Failed to post tweet"}), 400
 
 @app.route('/user')
